@@ -1,43 +1,94 @@
-import type { PresetId } from "./presets.ts";
+/**
+ * Scoring for "lure" repositories: public repos that bait people into running
+ * something (fake Nitro generators, keygens, stealers, cheat "executors",
+ * package typosquats).
+ *
+ * Star count is NEVER a positive signal here. Stars are cheap to buy, so they
+ * only matter as an anomaly (lots of stars, no forks, no issues, brand-new
+ * repo). Everything is derived from search metadata; nothing is downloaded or
+ * executed.
+ */
 
-export const REVIEW_MIN = 65;
-export const LEAD_MIN = 45;
+export const LISTED_MIN = 45;
 
-export type Tier = "review" | "lead" | "held" | "discard";
-
-export type Reason = {
-  label: string;
-  weight: number;
+export type RawRepo = {
+  id: number;
+  full_name?: string;
+  name?: string;
+  html_url?: string;
+  description?: string | null;
+  fork?: boolean;
+  private?: boolean;
+  archived?: boolean;
+  disabled?: boolean;
+  created_at?: string;
+  pushed_at?: string;
+  size?: number;
+  topics?: string[];
+  license?: unknown;
+  has_issues?: boolean;
+  homepage?: string | null;
+  stargazers_count?: number;
+  forks_count?: number;
+  open_issues_count?: number;
+  owner?: { login?: string; type?: string };
 };
 
-export type RepoInput = {
+export type Repo = {
+  id: number;
+  url: string;
   fullName: string;
   repoName: string;
-  url: string;
+  owner: string;
   description: string;
+  createdAt: string;
+  pushedAt: string;
+  sizeKb: number;
+  topics: string[];
+  licensed: boolean;
+  hasIssues: boolean;
   stars: number;
   forks: number;
   issues: number;
-  createdAt: string;
-  owner: string;
-  presetIds: PresetId[];
 };
 
-export type ScoredRepo = RepoInput & {
-  score: number;
-  tier: Tier;
-  reasons: Reason[];
-};
+export type ScoredRepo = Repo & { score: number; strong: boolean; reasons: string[] };
 
-export type Cluster = {
-  id: string;
-  title: string;
-  detail: string;
-  fullNames: string[];
-};
+/** One canonical form per repo: lowercase owner/name on github.com, no .git, no trailing slash. */
+export function canonicalUrl(input: string): string {
+  const match = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^/\s?#]+)\/([^/\s?#]+)/i.exec(input.trim());
+  if (!match) return input.trim().toLowerCase();
+  const owner = match[1].toLowerCase();
+  const name = match[2].replace(/\.git$/i, "").toLowerCase();
+  return `https://github.com/${owner}/${name}`;
+}
+
+/** Returns null for anything that is not a usable public, non-fork repo. */
+export function toRepo(raw: RawRepo): Repo | null {
+  if (!raw || typeof raw.id !== "number") return null;
+  if (!raw.full_name || !raw.html_url || !raw.name || !raw.owner?.login) return null;
+  if (raw.fork || raw.private || raw.archived || raw.disabled) return null;
+  return {
+    id: raw.id,
+    url: canonicalUrl(raw.html_url),
+    fullName: raw.full_name,
+    repoName: raw.name,
+    owner: raw.owner.login,
+    description: raw.description ?? "",
+    createdAt: raw.created_at ?? "",
+    pushedAt: raw.pushed_at ?? "",
+    sizeKb: raw.size ?? 0,
+    topics: raw.topics ?? [],
+    licensed: Boolean(raw.license),
+    hasIssues: raw.has_issues !== false,
+    stars: raw.stargazers_count ?? 0,
+    forks: raw.forks_count ?? 0,
+    issues: raw.open_issues_count ?? 0,
+  };
+}
 
 const HOLD_RE =
-  /threat intel|threat intelligence|blocklist|malware analysis|\byara\b|coursework|assignment|\blecture\b|\bthesis\b|password[- ]auditing|\bctf\b|write-?up|community guide|watchdog|am i hacked|\bcheckup\b|\bdefensive\b|segmentation|\bdetector\b|for learning only|hash[- ]cracking/i;
+  /threat intel|threat intelligence|blocklist|malware analysis|\byara\b|coursework|assignment|\blecture\b|\bthesis\b|password[- ]auditing|\bctf\b|write-?up|community guide|watchdog|am i hacked|\bcheckup\b|\bdefensive\b|segmentation|\bdetector\b|for learning only|hash[- ]cracking|educational purposes only/i;
 
 const PHRASES: { re: RegExp; weight: number; label: string }[] = [
   { re: /nitro[\s_-]*generator/i, weight: 36, label: "Nitro generator lure" },
@@ -58,7 +109,7 @@ const BRAND_RE =
   /\b(adobe|autocad|camtasia|photoshop|premiere pro|filmora|capcut|internet download manager|\bidm\b|microsoft office|netflix|spotify|vegas pro|corel|sketchup|matlab)\b/i;
 
 const COMMERCIAL_RE =
-  /premium|unlock|portable|standalone|\bbundle\b|plugin suite|no survey|full version|pre-?activated|license key|\bcracked\b|setup installer|no key\b|free external/i;
+  /premium|unlock|portable|standalone|\bbundle\b|plugin suite|no survey|full version|pre-?activated|license key|\bcracked\b|setup installer|no key\b|free external|free download|latest version|working 20\d\d/i;
 
 const TYPOS = new Set([
   "reqeusts",
@@ -73,27 +124,6 @@ const TYPOS = new Set([
   "reqests",
 ]);
 
-const STOP = new Set([
-  "with",
-  "from",
-  "that",
-  "this",
-  "your",
-  "have",
-  "will",
-  "full",
-  "version",
-  "desktop",
-  "windows",
-  "discord",
-  "nitro",
-  "setup",
-  "premium",
-  "classic",
-  "mode",
-  "into",
-]);
-
 function typoHit(repoName: string): boolean {
   const name = repoName.toLowerCase();
   if (TYPOS.has(name)) return true;
@@ -103,169 +133,140 @@ function typoHit(repoName: string): boolean {
   return false;
 }
 
-function finish(repo: RepoInput, score: number, reasons: Reason[], tier: Tier): ScoredRepo {
-  return { ...repo, score, reasons, tier };
-}
+const DAY = 86_400_000;
 
-export function scoreRepo(repo: RepoInput, now = Date.now()): ScoredRepo {
+export function scoreRepo(repo: Repo, now = Date.now()): ScoredRepo {
   const text = `${repo.repoName}\n${repo.description}`;
-  const reasons: Reason[] = [];
+  const reasons: string[] = [];
+  const done = (score: number, strong: boolean): ScoredRepo => ({ ...repo, score, strong, reasons });
 
-  if (HOLD_RE.test(text)) {
-    return finish(repo, 0, [{ label: "Looks defensive, academic, or a write-up", weight: 0 }], "held");
-  }
+  if (HOLD_RE.test(text)) return done(0, false);
 
-  const phraseHits = PHRASES.filter((phrase) => phrase.re.test(text))
+  const hits = PHRASES.filter((p) => p.re.test(text))
     .sort((a, b) => b.weight - a.weight)
     .slice(0, 2);
-
-  for (const phrase of phraseHits) {
-    reasons.push({ label: phrase.label, weight: phrase.weight });
+  let score = 0;
+  for (const hit of hits) {
+    score += hit.weight;
+    reasons.push(hit.label);
   }
-
-  let score = phraseHits.reduce((sum, phrase) => sum + phrase.weight, 0);
-
-  const phraseInName = PHRASES.some((phrase) => phrase.re.test(repo.repoName));
-  if (phraseInName && phraseHits.length > 0) {
+  if (hits.length > 0 && PHRASES.some((p) => p.re.test(repo.repoName))) {
     score += 10;
-    reasons.push({ label: "Phrase is in the repo name", weight: 10 });
+    reasons.push("Phrase is in the repo name");
   }
 
   const typo = typoHit(repo.repoName);
   if (typo) {
     score += 50;
-    reasons.push({ label: "Name is a known package typosquat", weight: 50 });
+    reasons.push("Name is a known package typosquat");
   }
 
-  const brand =
-    BRAND_RE.test(text) && /\bkeygen\b|\bactivator\b|\bcrack/i.test(text);
+  const brand = BRAND_RE.test(text) && /\bkeygen\b|\bactivator\b|\bcrack/i.test(text);
   if (brand) {
     score += 28;
-    reasons.push({ label: "Names a commercial product", weight: 28 });
+    reasons.push("Names a commercial product");
   }
 
   const executorName = /executor/i.test(repo.repoName);
-  const strong =
-    typo ||
-    brand ||
-    executorName ||
-    phraseHits.some((phrase) => phrase.weight >= 25);
+  const strong = typo || brand || executorName || hits.some((h) => h.weight >= 25);
 
-  if (COMMERCIAL_RE.test(text) && (phraseHits.length > 0 || brand || executorName)) {
+  if (COMMERCIAL_RE.test(text) && (hits.length > 0 || brand || executorName)) {
     score += 16;
-    reasons.push({ label: "Install or giveaway wording", weight: 16 });
+    reasons.push("Install or giveaway wording");
   }
 
-  if (strong && /^[a-z]+(?:-[a-z]+){1,2}-\d{2}$/.test(repo.owner)) {
+  if (!strong) return done(Math.min(score, 34), false);
+
+  // Throwaway-style account name, e.g. carlos-lane-09
+  if (/^[a-z]+(?:-[a-z]+){1,2}-?\d{2,}$/.test(repo.owner)) {
     score += 12;
-    reasons.push({ label: "Throwaway-style owner name", weight: 12 });
+    reasons.push("Throwaway-style owner name");
   }
 
-  if (strong) {
-    const created = Date.parse(repo.createdAt);
-    const ageDays = Number.isFinite(created)
-      ? Math.max(0.25, (now - created) / 86_400_000)
-      : 30;
-    const spiked = repo.stars >= 30 && repo.stars / ageDays >= 8;
-    const starved = repo.stars >= 20 && repo.forks <= 1 && repo.issues === 0;
-    if (spiked) {
-      score += 12;
-      reasons.push({ label: "Star spike on a new repo", weight: 12 });
-    } else if (starved) {
-      score += 14;
-      reasons.push({ label: "Stars with no forks or issues", weight: 14 });
+  // Engagement anomalies. Stars are only ever evidence of pumping, never of quality.
+  const created = Date.parse(repo.createdAt);
+  const pushed = Date.parse(repo.pushedAt);
+  const ageDays = Number.isFinite(created) ? Math.max(0.25, (now - created) / DAY) : 30;
+  if (repo.stars >= 30 && repo.stars / ageDays >= 8) {
+    score += 12;
+    reasons.push("Star spike on a new repo");
+  } else if (repo.stars >= 10 && repo.forks <= 1 && repo.issues === 0) {
+    score += 14;
+    reasons.push("Stars with no forks or issues");
+  }
+
+  // Shape of the repo: a lure is usually a README plus a download link.
+  if (repo.sizeKb <= 300) {
+    score += 8;
+    reasons.push("Tiny repo, payload likely lives in releases");
+  }
+  if (Number.isFinite(created) && Number.isFinite(pushed) && pushed - created < 3 * DAY && now - pushed > 5 * DAY) {
+    score += 6;
+    reasons.push("Pushed once, then abandoned");
+  }
+  if (!repo.licensed && repo.topics.length >= 5) {
+    score += 6;
+    reasons.push("Keyword-stuffed topics, no license");
+  }
+  if (!repo.hasIssues) {
+    score += 6;
+    reasons.push("Issues switched off");
+  }
+
+  // Organic engagement (real forks AND real issues AND a license) argues for a legitimate project.
+  if (repo.forks >= 20 && repo.issues >= 5 && repo.licensed) {
+    score -= 30;
+    reasons.push("Organic fork and issue activity");
+  }
+
+  return done(Math.max(0, score), true);
+}
+
+function normName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function normText(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+/**
+ * Campaign signal: lures are mass-produced. Several hits from one account, the
+ * same repo name under different accounts, or a copy-pasted blurb are each
+ * strong evidence. Boosts only apply to repos that already matched a lure phrase.
+ */
+export function applyCampaignBoost(repos: ScoredRepo[]): ScoredRepo[] {
+  const strong = repos.filter((r) => r.strong);
+  const owners = new Map<string, number>();
+  const names = new Map<string, Set<string>>();
+  const blurbs = new Map<string, Set<string>>();
+  for (const r of strong) {
+    owners.set(r.owner.toLowerCase(), (owners.get(r.owner.toLowerCase()) ?? 0) + 1);
+    const n = normName(r.repoName);
+    if (n.length >= 6) (names.get(n) ?? names.set(n, new Set()).get(n)!).add(r.owner.toLowerCase());
+    const b = normText(r.description);
+    if (b.length >= 30) (blurbs.get(b) ?? blurbs.set(b, new Set()).get(b)!).add(r.owner.toLowerCase());
+  }
+  return repos.map((r) => {
+    if (!r.strong) return r;
+    let boost = 0;
+    const reasons = [...r.reasons];
+    if ((owners.get(r.owner.toLowerCase()) ?? 0) >= 2) {
+      boost += 12;
+      reasons.push("Several lures from one account");
     }
-  }
-
-  if (!strong && score > 34) score = 34;
-
-  if (score <= 0) {
-    return finish(repo, 0, [{ label: "No high-precision phrase", weight: 0 }], "discard");
-  }
-
-  const tier: Tier = score >= REVIEW_MIN ? "review" : score >= LEAD_MIN ? "lead" : "held";
-  return finish(repo, score, reasons, tier);
-}
-
-function wordSet(description: string): Set<string> {
-  return new Set(
-    description
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((word) => word.length > 3 && !STOP.has(word) && !/^\d+$/.test(word)),
-  );
-}
-
-function jaccard(a: Set<string>, b: Set<string>): number {
-  let inter = 0;
-  for (const word of a) if (b.has(word)) inter += 1;
-  const union = a.size + b.size - inter;
-  return union === 0 ? 0 : inter / union;
+    if ((names.get(normName(r.repoName))?.size ?? 0) >= 2) {
+      boost += 10;
+      reasons.push("Same repo name under other accounts");
+    }
+    if ((blurbs.get(normText(r.description))?.size ?? 0) >= 2) {
+      boost += 10;
+      reasons.push("Copy-pasted description");
+    }
+    return boost ? { ...r, score: r.score + boost, reasons } : r;
+  });
 }
 
 export function isListed(repo: ScoredRepo): boolean {
-  return repo.tier === "review" || repo.tier === "lead";
-}
-
-export function buildClusters(repos: ScoredRepo[]): Cluster[] {
-  const leads = repos.filter(isListed);
-  const clusters: Cluster[] = [];
-
-  const byOwner = new Map<string, ScoredRepo[]>();
-  for (const repo of leads) {
-    const group = byOwner.get(repo.owner) ?? [];
-    group.push(repo);
-    byOwner.set(repo.owner, group);
-  }
-  for (const [owner, group] of byOwner) {
-    if (group.length < 2) continue;
-    clusters.push({
-      id: `owner-${owner}`,
-      title: `Same owner · ${owner}`,
-      detail: `${group.length} leads from one account`,
-      fullNames: group.map((repo) => repo.fullName),
-    });
-  }
-
-  const byStars = new Map<number, ScoredRepo[]>();
-  for (const repo of leads) {
-    if (repo.stars < 20) continue;
-    const group = byStars.get(repo.stars) ?? [];
-    group.push(repo);
-    byStars.set(repo.stars, group);
-  }
-  for (const [stars, group] of byStars) {
-    if (group.length < 3) continue;
-    clusters.push({
-      id: `stars-${stars}`,
-      title: `Shared star count · ${stars}`,
-      detail: `${group.length} leads with the same star count`,
-      fullNames: group.map((repo) => repo.fullName),
-    });
-  }
-
-  const candidates = leads.filter((repo) => wordSet(repo.description).size >= 3);
-  const used = new Set<string>();
-  let copyIndex = 1;
-  for (const seed of candidates) {
-    if (used.has(seed.fullName)) continue;
-    const seedWords = wordSet(seed.description);
-    const group = [seed];
-    for (const other of candidates) {
-      if (other.fullName === seed.fullName || used.has(other.fullName)) continue;
-      if (jaccard(seedWords, wordSet(other.description)) >= 0.5) group.push(other);
-    }
-    if (group.length < 2) continue;
-    for (const repo of group) used.add(repo.fullName);
-    clusters.push({
-      id: `copy-${copyIndex}`,
-      title: "Copied blurb",
-      detail: `${group.length} leads share a description`,
-      fullNames: group.map((repo) => repo.fullName),
-    });
-    copyIndex += 1;
-  }
-
-  return clusters;
+  return repo.strong && repo.score >= LISTED_MIN;
 }
