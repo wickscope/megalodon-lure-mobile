@@ -58,7 +58,7 @@ export function SieveDesk() {
     <div className="min-h-dvh bg-bg text-fg">
       <main className="mx-auto flex w-full max-w-2xl flex-col gap-6 px-4 pb-16 pt-10">
         <h1 className="font-display text-4xl leading-none tracking-tight text-primary sm:text-6xl">
-          MEGALODON LURE
+          megLURE
         </h1>
 
         <button

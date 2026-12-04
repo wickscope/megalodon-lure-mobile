@@ -1,4 +1,4 @@
-# MEGALODON LURE
+# megLURE
 
 One button: **Scan**. It returns links to public GitHub repos that look like lures (fake Nitro generators, keygens, token/wallet stealers, cheat "executors", package typosquats) so they can be reviewed and reported. **Export CSV** downloads the links only, one per row.
 

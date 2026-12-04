@@ -3,7 +3,7 @@ import { AuthProvider } from "@/lib/auth/provider";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import appCss from "../styles.css?url";
 
-const APP_NAME = "MEGALODON LURE";
+const APP_NAME = "megLURE";
 
 export const Route = createRootRoute({
   head: () => ({

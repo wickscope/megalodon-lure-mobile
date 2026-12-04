@@ -1,0 +1,11 @@
+{
+  "name": "megLURE",
+  "short_name": "megLURE",
+  "description": "One-tap scan that returns links to likely GitHub lure repos.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#050605",
+  "theme_color": "#050605",
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
