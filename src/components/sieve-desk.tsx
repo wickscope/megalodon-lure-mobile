@@ -1,19 +1,8 @@
 import { useMemo, useRef, useState } from "react";
 import { Download, Radar } from "lucide-react";
-import { linksCsv, loadLibrary, saveLibrary, type Library } from "@/lib/library";
+import { linksTxt, loadLibrary, saveLibrary, type Library } from "@/lib/library";
+import { exportLinksFile } from "@/lib/export-txt";
 import { runScan, type Progress } from "@/lib/sweep.functions";
-
-function downloadText(filename: string, text: string) {
-  const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 export function SieveDesk() {
   const [library, setLibrary] = useState<Library>(() => loadLibrary());
@@ -21,7 +10,9 @@ export function SieveDesk() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [fresh, setFresh] = useState<Set<number>>(new Set());
+  const [copied, setCopied] = useState(false);
   const libraryRef = useRef(library);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   libraryRef.current = library;
 
   const links = useMemo(
@@ -31,6 +22,25 @@ export function SieveDesk() {
       ),
     [library],
   );
+
+  function onExport() {
+    if (copiedTimer.current) {
+      clearTimeout(copiedTimer.current);
+      copiedTimer.current = null;
+    }
+    setCopied(false);
+    // Share must start in this turn — no await before exportLinksFile.
+    const outcome = exportLinksFile(linksTxt(links));
+    if (outcome.mode !== "clipboard" || !outcome.done) return;
+    void outcome.done.then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      copiedTimer.current = setTimeout(() => {
+        setCopied(false);
+        copiedTimer.current = null;
+      }, 2000);
+    });
+  }
 
   async function onScan() {
     setRunning(true);
@@ -83,11 +93,11 @@ export function SieveDesk() {
               <p className="text-sm text-muted">{links.length} links</p>
               <button
                 type="button"
-                onClick={() => downloadText("links.csv", linksCsv(links))}
+                onClick={onExport}
                 className="inline-flex min-h-11 items-center gap-2 border border-border bg-surface px-3 text-sm text-fg"
               >
                 <Download className="size-4" aria-hidden />
-                Export CSV
+                {copied ? "Copied" : "Export TXT"}
               </button>
             </div>
             <ul className="flex flex-col border border-border bg-surface">
